@@ -4,17 +4,21 @@
 Sources, in priority order per video field:
 
 1. Innertube browse API (youtubei/v1/browse, browseId: VL<playlist_id>) -> FULL
-   playlist: videoId, latest title, real duration.
-   NOTE (2026-12): YouTube now serves playlist items as `lockupViewModel`
+   playlist: videoId, real duration.
+   NOTE (2026-12-30): YouTube now serves playlist items as `lockupViewModel`
    (the old `playlistVideoRenderer` is gone); both schemas are parsed.
-2. Playlist RSS feed -> precise publish date and view count (latest 15 only).
-3. Existing `episodes` array in index.html -> absolute-date fallback for older
+2. oEmbed (youtube.com/oembed) -> the CURRENT watch-page title, authoritative
+   over Innertube lockup metadata (observed 2026-12-30: lockup title diverged
+   from the live watch-page title for EP36).
+3. Playlist RSS feed -> precise publish date and view count (latest 15 only).
+4. Existing `episodes` array in index.html -> absolute-date fallback for older
    videos that RSS no longer covers.
 
 Merge policy:
 - The final list is what the playlist currently yields (Innertube + RSS);
   videos that disappeared from the playlist (deleted/privated) are dropped.
-- Titles always follow Innertube (the uploader renames episodes often).
+- Title priority: oEmbed (watch page) > Innertube > RSS > existing
+  (the uploader renames episodes often).
 - Durations come from Innertube; "--:--" placeholders become real runtimes.
 - Dates: RSS > existing array > approximate from Innertube relative date.
 - Views: RSS > existing array > Innertube view text.
@@ -151,6 +155,17 @@ def _parse_playlist_video(pv):
     }
 
 
+def fetch_oembed(vid):
+    """Current watch-page title via oEmbed (None on failure)."""
+    url = f"https://www.youtube.com/oembed?url=https://www.youtube.com/watch?v={vid}&format=json"
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            return json.load(resp).get("title")
+    except Exception:  # noqa: BLE001 - fallback chain covers failures
+        return None
+
+
 def fetch_innertube():
     """Fetch the FULL playlist via the Innertube browse API (with pagination)."""
     items, token, pages = [], None, 0
@@ -246,7 +261,8 @@ def merge(existing, rss, innertube):
 
     for vid in fetched_vids:
         ex, rs, it = existing_by_vid.get(vid), rss_by_vid.get(vid), it_by_vid.get(vid)
-        title = (it or {}).get("title") or (rs or {}).get("title") or (ex or {}).get("title") or ""
+        oe = fetch_oembed(vid)
+        title = oe or (it or {}).get("title") or (rs or {}).get("title") or (ex or {}).get("title") or ""
         if ex and ex.get("title") != title:
             renamed.append((vid, ex.get("title"), title))
         dur = (it or {}).get("dur") or (ex or {}).get("dur") or "--:--"
